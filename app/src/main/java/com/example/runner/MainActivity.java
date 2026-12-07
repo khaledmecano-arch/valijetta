@@ -72,7 +72,7 @@ public class MainActivity extends Activity {
 
     private static final String RUNNER_MAC = "D8:A9:8B:CF:0D:0A";
     private static final String PREFS = "runner_local_settings";
-    private static final String NOTIFICATION_CHANNEL = "runner_safety";
+    private static final String NOTIFICATION_CHANNEL = "runner_proximity_v2";
 
     private static final UUID SERVICE_UUID = UUID.fromString("0000fe20-0000-1000-8000-00805f9b34fb");
     private static final UUID FE21_UUID = UUID.fromString("0000fe21-0000-1000-8000-00805f9b34fb");
@@ -93,8 +93,9 @@ public class MainActivity extends Activity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean weighing = false;
-    private boolean safeZoneEnabled = false;
-    private boolean safeZoneAlerted = false;
+    private boolean proximityEnabled = false;
+    private boolean proximityeAlerted = false;
+    private boolean activityResumed = false;
     private int farSamples = 0;
     private int lastRssi = -100;
     private float estimatedDistance = -1f;
@@ -109,13 +110,13 @@ public class MainActivity extends Activity {
     private TextView sideStateLabel;
     private TextView weightLabel;
     private TextView morseLabel;
-    private TextView safeZoneLabel;
+    private TextView proximityLabel;
     private TextView distanceLabel;
     private Button backLockButton;
     private Button sideLockButton;
     private Button weightStartButton;
-    private Button safeZoneButton;
-    private Button safeZoneToggleButton;
+    private Button proximityButton;
+    private Button proximityToggleButton;
     private EditText[] morseInputs;
 
     private final Runnable weightRunnable = new Runnable() {
@@ -126,15 +127,24 @@ public class MainActivity extends Activity {
         }
     };
 
-    private final Runnable rssiRunnable = new Runnable() {
-        @Override public void run() {
-            if (!safeZoneEnabled || gatt == null) return;
-            if (hasConnectPermission()) {
-                try { gatt.readRemoteRssi(); } catch (SecurityException ignored) { }
-            }
-            handler.postDelayed(this, 2200);
+   private final Runnable rssiRunnable = new Runnable() {
+    @Override
+    public void run() {
+
+        if (!proximityEnabled || !activityResumed || !isConnected()) {
+            return;
         }
-    };
+
+        if (hasConnectPermission()) {
+            try {
+                gatt.readRemoteRssi();
+            } catch (SecurityException ignored) {
+            }
+        }
+
+        handler.postDelayed(this, 2200);
+    }
+};
 
     @Override
     public void onCreate(Bundle state) {
@@ -142,7 +152,7 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        safeZoneEnabled = prefs.getBoolean("safe_zone", false);
+        proximityEnabled = prefs.getBoolean("proximity_enabled", false);
         morseCode = prefs.getString("morse", "0000");
         BluetoothManager manager = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
         adapter = manager == null ? null : manager.getAdapter();
@@ -260,8 +270,12 @@ public class MainActivity extends Activity {
         lock.setOnClickListener(v -> showLockScreen()); root.addView(lock);
         Button weigh = action("PESÉE ET CALIBRAGE", false);
         weigh.setOnClickListener(v -> showWeightScreen()); root.addView(weigh);
-        safeZoneButton = action(safeZoneEnabled ? "SAFE ZONE : ACTIVÉE" : "SAFE ZONE : DÉSACTIVÉE", false);
-        safeZoneButton.setOnClickListener(v -> showSafeZoneScreen()); root.addView(safeZoneButton);
+        proximityButton = action(
+        proximityEnabled ? "ALERTE 10 M : ACTIVÉE" : "ALERTE 10 M : DÉSACTIVÉE",
+        false
+);
+proximityButton.setOnClickListener(v -> showProximityScreen());
+root.addView(proximityButton);
         Button morse = action("CODE MORSE", false);
         morse.setOnClickListener(v -> showMorseScreen()); root.addView(morse);
         Button map = action("LOCALISATION — GOOGLE MAPS", false);
@@ -275,17 +289,27 @@ public class MainActivity extends Activity {
         LinearLayout root = page();
         addHeader(root, "ÉTAT DES DEUX VERROUS");
         LinearLayout c = card();
-        backStateLabel = text("BACK : " + lockText(backLocked), 17, WHITE);
-        c.addView(backStateLabel);
-        root.addView(c);
-        backLockButton = action(backLocked ? "DÉVERROUILLER BACK" : "VERROUILLER BACK", true);
-        backLockButton.setOnClickListener(v -> setBackLock(!backLocked)); root.addView(backLockButton);
-        LinearLayout s = card();
-        sideStateLabel = text("SIDE : " + lockText(sideLocked), 17, WHITE);
-        s.addView(sideStateLabel);
-        root.addView(s);
-        sideLockButton = action(sideLocked ? "DÉVERROUILLER SIDE" : "VERROUILLER SIDE", true);
-        sideLockButton.setOnClickListener(v -> setSideLock(!sideLocked)); root.addView(sideLockButton);
+       backStateLabel = text("BACK : " + lockText(sideLocked), 17, WHITE);
+c.addView(backStateLabel);
+root.addView(c);
+
+backLockButton = action(
+        sideLocked ? "DÉVERROUILLER BACK" : "VERROUILLER BACK",
+        true
+);
+backLockButton.setOnClickListener(v -> setSideLock(!sideLocked));
+root.addView(backLockButton);
+       LinearLayout s = card();
+sideStateLabel = text("SIDE : " + lockText(backLocked), 17, WHITE);
+s.addView(sideStateLabel);
+root.addView(s);
+
+sideLockButton = action(
+        backLocked ? "DÉVERROUILLER SIDE" : "VERROUILLER SIDE",
+        true
+);
+sideLockButton.setOnClickListener(v -> setBackLock(!backLocked));
+root.addView(sideLockButton);
         Button refresh = action("LIRE L'ÉTAT RÉEL DES VERROUS", false);
         refresh.setOnClickListener(v -> queryLockStatus()); root.addView(refresh);
         Button back = action("RETOUR", false);
@@ -297,12 +321,29 @@ public class MainActivity extends Activity {
 
     private String lockText(boolean locked) { return locked ? "VERROUILLÉ" : "OUVERT"; }
 
-    private void updateLockUi() {
-        if (backStateLabel != null) backStateLabel.setText("BACK : " + (lockStateKnown ? lockText(backLocked) : "ÉTAT INCONNU"));
-        if (sideStateLabel != null) sideStateLabel.setText("SIDE : " + (lockStateKnown ? lockText(sideLocked) : "ÉTAT INCONNU"));
-        if (backLockButton != null) { backLockButton.setText(backLocked ? "DÉVERROUILLER BACK" : "VERROUILLER BACK"); backLockButton.setEnabled(isConnected() && lockStateKnown); }
-        if (sideLockButton != null) { sideLockButton.setText(sideLocked ? "DÉVERROUILLER SIDE" : "VERROUILLER SIDE"); sideLockButton.setEnabled(isConnected() && lockStateKnown); }
+   private void updateLockUi() {
+    if (backStateLabel != null) {
+        backStateLabel.setText("BACK : " +
+                (lockStateKnown ? lockText(sideLocked) : "ÉTAT INCONNU"));
     }
+
+    if (sideStateLabel != null) {
+        sideStateLabel.setText("SIDE : " +
+                (lockStateKnown ? lockText(backLocked) : "ÉTAT INCONNU"));
+    }
+
+    if (backLockButton != null) {
+        backLockButton.setText(sideLocked
+                ? "DÉVERROUILLER BACK" : "VERROUILLER BACK");
+        backLockButton.setEnabled(isConnected() && lockStateKnown);
+    }
+
+    if (sideLockButton != null) {
+        sideLockButton.setText(backLocked
+                ? "DÉVERROUILLER SIDE" : "VERROUILLER SIDE");
+        sideLockButton.setEnabled(isConnected() && lockStateKnown);
+    }
+}
 
     private void showWeightScreen() {
         LinearLayout root = page();
@@ -354,22 +395,41 @@ public class MainActivity extends Activity {
         setContentView(root);
     }
 
-    private void showSafeZoneScreen() {
-        LinearLayout root = page();
-        addHeader(root, "ALERTE DE PROXIMITÉ BLUETOOTH");
-        safeZoneLabel = text(safeZoneEnabled ? "SAFE ZONE ACTIVÉE" : "SAFE ZONE DÉSACTIVÉE", 20, CYAN);
-        root.addView(safeZoneLabel);
-        distanceLabel = text(distanceText(), 16, WHITE);
-        distanceLabel.setPadding(0, dp(20), 0, dp(20));
-        root.addView(distanceLabel);
-        safeZoneToggleButton = action(safeZoneEnabled ? "DÉSACTIVER SAFE ZONE" : "ACTIVER SAFE ZONE", true);
-        safeZoneToggleButton.setOnClickListener(v -> toggleSafeZone()); root.addView(safeZoneToggleButton);
-        TextView note = text("Le seuil de 20 m est estimé à partir du signal Bluetooth (RSSI). Les murs, le corps et les interférences peuvent modifier l'estimation.", 12, MUTED);
-        root.addView(note);
-        Button back = action("RETOUR", false);
-        back.setOnClickListener(v -> showMainMenu()); root.addView(back);
-        setContentView(root);
-    }
+   private void showProximityScreen() {
+    LinearLayout root = page();
+    addHeader(root, "ALERTE DE PROXIMITÉ — 10 M");
+
+    proximityLabel = text(
+            proximityEnabled ? "ALERTE ACTIVÉE" : "ALERTE DÉSACTIVÉE",
+            20, CYAN
+    );
+    root.addView(proximityLabel);
+
+    distanceLabel = text(distanceText(), 16, WHITE);
+    distanceLabel.setPadding(0, dp(20), 0, dp(20));
+    root.addView(distanceLabel);
+
+    proximityToggleButton = action(
+            proximityEnabled ? "DÉSACTIVER L'ALERTE" : "ACTIVER L'ALERTE",
+            true
+    );
+    proximityToggleButton.setOnClickListener(v -> toggleProximity());
+    root.addView(proximityToggleButton);
+
+    TextView note = text(
+            "Alerte lorsque RUNNER semble dépasser 10 mètres. " +
+            "La surveillance utilise la connexion Bluetooth active. " +
+            "L'application doit rester au premier plan.",
+            12, MUTED
+    );
+    root.addView(note);
+
+    Button back = action("RETOUR", false);
+    back.setOnClickListener(v -> showMainMenu());
+    root.addView(back);
+
+    setContentView(root);
+}
 
     private String distanceText() {
         if (!isConnected()) return "Valise non connectée";
@@ -446,7 +506,13 @@ public class MainActivity extends Activity {
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 stopWeighing();
                 handler.removeCallbacks(rssiRunnable);
-                if (safeZoneEnabled) sendAlert("SAFE ZONE", "La connexion Bluetooth avec RUNNER est perdue.");
+               if (proximityEnabled && !proximityAlerted) {
+    proximityAlerted = true;
+    sendAlert(
+            "RUNNER — CONNEXION PERDUE",
+            "La connexion Bluetooth avec la valise est interrompue."
+    );
+}
                 commandChar = null;
                 fe21Char = null;
                 writeQueue.clear();
@@ -481,7 +547,10 @@ public class MainActivity extends Activity {
                 }
             }
             runOnUiThread(() -> { toast("RUNNER connectée."); showMainMenu(); });
-            if (safeZoneEnabled) { startSafeZoneService(); handler.post(rssiRunnable); }
+            if (proximityEnabled && activityResumed) {
+    handler.removeCallbacks(rssiRunnable);
+    handler.post(rssiRunnable);
+}
             writeNextDescriptor(bluetoothGatt);
         }
 
@@ -509,14 +578,40 @@ public class MainActivity extends Activity {
             pumpWriteQueue();
         }
 
-        @Override public void onReadRemoteRssi(BluetoothGatt bluetoothGatt, int rssi, int status) {
-            if (status != BluetoothGatt.GATT_SUCCESS) return;
-            lastRssi = rssi;
-            // Approximation initiale: txPower -59 dBm, path-loss exponent 2.
-            estimatedDistance = (float) Math.pow(10.0, (-59.0 - rssi) / 20.0);
-            runOnUiThread(() -> { if (distanceLabel != null) distanceLabel.setText(distanceText()); });
+       @Override
+public void onReadRemoteRssi(BluetoothGatt bluetoothGatt,
+                             int rssi, int status) {
+    if (status != BluetoothGatt.GATT_SUCCESS) return;
+
+    lastRssi = rssi;
+
+    // Estimation indicative, à calibrer avec la valise.
+    estimatedDistance =
+            (float) Math.pow(10.0, (-59.0 - rssi) / 20.0);
+
+    if (proximityEnabled) {
+        if (estimatedDistance > 10.0f) {
+            farSamples++;
+
+            if (farSamples >= 3 && !proximityAlerted) {
+                proximityAlerted = true;
+                sendAlert(
+                        "RUNNER — ALERTE DISTANCE",
+                        "La valise semble être à plus de 10 mètres !"
+                );
+            }
+        } else if (estimatedDistance < 8.5f) {
+            farSamples = 0;
+            proximityAlerted = false;
         }
-    };
+    }
+
+    runOnUiThread(() -> {
+        if (distanceLabel != null) {
+            distanceLabel.setText(distanceText());
+        }
+    });
+}
 
     @SuppressLint("MissingPermission")
     private void writeNextDescriptor(BluetoothGatt bluetoothGatt) {
@@ -702,28 +797,45 @@ public class MainActivity extends Activity {
 
     // ----------------------- SAFE ZONE / RSSI -----------------------
 
-    private void toggleSafeZone() {
-        safeZoneEnabled = !safeZoneEnabled;
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("safe_zone", safeZoneEnabled).apply();
-        farSamples = 0;
-        safeZoneAlerted = false;
-        handler.removeCallbacks(rssiRunnable);
-        if (safeZoneEnabled) { startSafeZoneService(); if (isConnected()) handler.post(rssiRunnable); } else stopSafeZoneService();
-        if (safeZoneEnabled && !isConnected()) toast("SAFE ZONE sera surveillée après connexion à RUNNER.");
-        if (safeZoneButton != null) safeZoneButton.setText(safeZoneEnabled ? "SAFE ZONE : ACTIVÉE" : "SAFE ZONE : DÉSACTIVÉE");
-        if (safeZoneToggleButton != null) safeZoneToggleButton.setText(safeZoneEnabled ? "DÉSACTIVER SAFE ZONE" : "ACTIVER SAFE ZONE");
-        if (safeZoneLabel != null) safeZoneLabel.setText(safeZoneEnabled ? "SAFE ZONE ACTIVÉE" : "SAFE ZONE DÉSACTIVÉE");
+   private void toggleProximity() {
+    proximityEnabled = !proximityEnabled;
+
+    getSharedPreferences(PREFS, MODE_PRIVATE)
+            .edit()
+            .putBoolean("proximity_enabled", proximityEnabled)
+            .apply();
+
+    farSamples = 0;
+    proximityAlerted = false;
+
+    handler.removeCallbacks(rssiRunnable);
+
+    if (proximityEnabled && isConnected() && activityResumed) {
+        handler.post(rssiRunnable);
     }
 
-    private void startSafeZoneService() {
-        Intent intent = new Intent(this, SafeZoneService.class).setAction(SafeZoneService.ACTION_START);
-        if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent); else startService(intent);
+    if (proximityEnabled && !isConnected()) {
+        toast("Connecte RUNNER pour surveiller la proximité.");
     }
 
-    private void stopSafeZoneService() {
-        Intent intent = new Intent(this, SafeZoneService.class).setAction(SafeZoneService.ACTION_STOP);
-        startService(intent);
+    if (proximityButton != null) {
+        proximityButton.setText(proximityEnabled
+                ? "ALERTE 10 M : ACTIVÉE"
+                : "ALERTE 10 M : DÉSACTIVÉE");
     }
+
+    if (proximityToggleButton != null) {
+        proximityToggleButton.setText(proximityEnabled
+                ? "DÉSACTIVER L'ALERTE"
+                : "ACTIVER L'ALERTE");
+    }
+
+    if (proximityLabel != null) {
+        proximityLabel.setText(proximityEnabled
+                ? "ALERTE ACTIVÉE"
+                : "ALERTE DÉSACTIVÉE");
+    }
+}
 
     private void sendAlert(String title, String message) {
         runOnUiThread(() -> toast(message));
@@ -732,7 +844,12 @@ public class MainActivity extends Activity {
             Notification.Builder b = Build.VERSION.SDK_INT >= 26
                     ? new Notification.Builder(this, NOTIFICATION_CHANNEL)
                     : new Notification.Builder(this);
-            b.setSmallIcon(android.R.drawable.stat_sys_warning).setContentTitle(title).setContentText(message).setAutoCancel(true).setPriority(Notification.PRIORITY_HIGH);
+           b.setSmallIcon(android.R.drawable.stat_sys_warning)
+        .setContentTitle(title)
+        .setContentText(message)
+        .setAutoCancel(true)
+        .setDefaults(Notification.DEFAULT_SOUND | Notification.DEFAULT_VIBRATE)
+        .setPriority(Notification.PRIORITY_HIGH);
             nm.notify(2026, b.build());
             Vibrator vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
             if (vibrator != null && vibrator.hasVibrator()) {
@@ -744,8 +861,12 @@ public class MainActivity extends Activity {
 
     private void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel channel = new NotificationChannel(NOTIFICATION_CHANNEL, "RUNNER Safe Zone", NotificationManager.IMPORTANCE_HIGH);
-            channel.setDescription("Alertes de proximité Bluetooth de la valise RUNNER");
+            NotificationChannel channel = new NotificationChannel(
+        NOTIFICATION_CHANNEL,
+        "RUNNER Proximité",
+        NotificationManager.IMPORTANCE_HIGH
+);
+channel.setDescription("Alertes sonores de proximité RUNNER");
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) nm.createNotificationChannel(channel);
         }
@@ -798,6 +919,23 @@ public class MainActivity extends Activity {
     }
 
     private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); }
+        @Override
+protected void onResume() {
+    super.onResume();
+    activityResumed = true;
+
+    if (proximityEnabled && isConnected()) {
+        handler.removeCallbacks(rssiRunnable);
+        handler.post(rssiRunnable);
+    }
+}
+
+@Override
+protected void onPause() {
+    activityResumed = false;
+    handler.removeCallbacks(rssiRunnable);
+    super.onPause();
+}
 
     @Override protected void onDestroy() {
         stopWeighing();
